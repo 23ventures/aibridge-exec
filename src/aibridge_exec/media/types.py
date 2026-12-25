@@ -159,10 +159,24 @@ class VideoGenerationResponse:
     status: str
     provider: str
     model: str
+    # What was asked of the provider, for billing: a model may not take the length that was
+    # requested. None from providers that don't report it.
+    duration_seconds: Optional[int] = None
+    resolution: Optional[str] = None
 
     @staticmethod
-    def now(provider: str, model: str, job_id: str, status: str) -> "VideoGenerationResponse":
-        return VideoGenerationResponse(provider=provider, model=model, provider_job_id=job_id, status=status)
+    def now(
+        provider: str,
+        model: str,
+        job_id: str,
+        status: str,
+        duration_seconds: Optional[int] = None,
+        resolution: Optional[str] = None,
+    ) -> "VideoGenerationResponse":
+        return VideoGenerationResponse(
+            provider=provider, model=model, provider_job_id=job_id, status=status,
+            duration_seconds=duration_seconds, resolution=resolution,
+        )
 
 
 @dataclass

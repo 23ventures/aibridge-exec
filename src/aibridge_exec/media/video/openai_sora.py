@@ -1,4 +1,4 @@
-"""OpenAI Sora (``/v1/videos``).
+"""OpenAI Sora (``/v1/videos``), shut down on 2026-09-24. Kept only while hosts still import it.
 
 Image-to-video needs the reference image at exactly the output size, so references are
 center-cropped and resized first. That uses Pillow, from the ``media`` extra:

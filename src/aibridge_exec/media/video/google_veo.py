@@ -1,5 +1,8 @@
 """Google Veo on the Gemini API (AI Studio keys), over REST.
 
+Google has shut Veo down in the Gemini API; use ``GoogleOmniProvider``. Kept only while hosts
+still import it.
+
 ``start_generation`` calls ``models/{model}:predictLongRunning`` and returns the operation name
 as the job id; ``check_status`` reads ``GET v1beta/{operation}``. These are the same calls the
 google-genai SDK makes in Gemini Developer API mode.

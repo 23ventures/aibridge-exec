@@ -1,4 +1,8 @@
-"""Alibaba Wan video on DashScope (international endpoint)."""
+"""Alibaba Wan video on DashScope (US endpoint).
+
+Wan 3.0 takes a resolution, a ratio and a list of media; older models take a pixel size and
+``img_url``. Both are the same asynchronous task API.
+"""
 from __future__ import annotations
 
 from typing import Any, Dict
@@ -13,10 +17,12 @@ STATUS_MAP = {
     "RUNNING": "processing",
     "SUCCEEDED": "completed",
     "FAILED": "failed",
+    "CANCELED": "failed",
     "UNKNOWN": "failed",
 }
 SIZE_MAP = {"16:9": "1280*720", "9:16": "720*1280", "1:1": "1024*1024"}
 SIZE_MAP_1080P = {"16:9": "1920*1080", "9:16": "1080*1920"}
+WAN3_RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
 
 
 class AlibabaWanProvider(VideoProvider):
@@ -33,7 +39,8 @@ class AlibabaWanProvider(VideoProvider):
 
     def start_generation(self, request: VideoGenerationRequest) -> VideoGenerationResponse:
         request.validate()
-        headers = self._headers()
+        if request.model.startswith("wan3"):
+            return self._start_wan3(request)
         model_name = request.model if "wan" in request.model else "wanx-v1"
         config = request.config or {}
 
@@ -54,8 +61,32 @@ class AlibabaWanProvider(VideoProvider):
             value = config["use_prompt_extend"]
             parameters["use_prompt_extend"] = value if isinstance(value, bool) else str(value).lower() == "true"
 
-        payload = {"model": model_name, "input": input_payload, "parameters": parameters}
-        data = self._json(self._check(self._send("POST", self.API_URL, headers=headers, json=payload)))
+        task_id = self._submit(model_name, input_payload, parameters)
+        return VideoGenerationResponse.now(provider=self.provider_name, model=model_name, job_id=task_id, status="queued")
+
+    def _start_wan3(self, request: VideoGenerationRequest) -> VideoGenerationResponse:
+        duration = self._duration(request, 2, 30)
+        resolution = self._resolution(request, ("480p", "720p", "1080p"), "720p")
+        input_payload: Dict[str, Any] = {"prompt": self._prompt(request)}
+        image = self._first_image(request)
+        if image:
+            input_payload["media"] = [{"type": "first_frame", "url": image}]
+        parameters: Dict[str, Any] = {
+            "resolution": resolution.upper(),
+            "ratio": "adaptive" if image else self._aspect_ratio(request, WAN3_RATIOS),
+            "duration": duration,
+            "watermark": False,
+        }
+        if "seed" in (request.config or {}):
+            parameters["seed"] = request.config["seed"]
+        task_id = self._submit(request.model, input_payload, parameters)
+        return VideoGenerationResponse.now(
+            self.provider_name, request.model, task_id, "queued", duration, resolution
+        )
+
+    def _submit(self, model: str, input_payload: Dict[str, Any], parameters: Dict[str, Any]) -> str:
+        payload = {"model": model, "input": input_payload, "parameters": parameters}
+        data = self._json(self._check(self._send("POST", self.API_URL, headers=self._headers(), json=payload)))
         if data.get("code"):
             raise ProviderError(
                 "bad_request",
@@ -65,13 +96,12 @@ class AlibabaWanProvider(VideoProvider):
         task_id = (data.get("output") or {}).get("task_id")
         if not task_id:
             raise ProviderError("upstream", "Alibaba returned no task id", provider=self.provider_name)
-        return VideoGenerationResponse.now(provider=self.provider_name, model=model_name, job_id=task_id, status="queued")
+        return task_id
 
     def check_status(self, job_id: str) -> VideoStatusArtifact:
-        try:
-            data = self._json(self._check(self._send("GET", f"{DASHSCOPE_BASE}/tasks/{job_id}", headers=self._headers())))
-        except ProviderError as exc:
-            return VideoStatusArtifact(provider_job_id=job_id, status="processing", error=str(exc))
+        data, failed = self._poll(job_id, f"{DASHSCOPE_BASE}/tasks/{job_id}")
+        if failed:
+            return failed
 
         output = data.get("output") or {}
         status = STATUS_MAP.get(output.get("task_status"), "processing")

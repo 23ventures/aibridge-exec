@@ -1,4 +1,5 @@
-"""Stability AI video (``/v2beta/image-to-video``).
+"""Stability AI video (``/v2beta/image-to-video``), discontinued in July 2025. Kept only while
+hosts still import it.
 
 Ported as-is from aibridgecore. Note that Stability's image-to-video endpoint expects a
 multipart image upload, so this JSON text-only request is likely rejected by the API today.
