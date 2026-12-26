@@ -10,11 +10,12 @@ from __future__ import annotations
 import base64
 import logging
 import time
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Optional, Sequence, Tuple
 
 import httpx
 
 from ..providers.errors import ProviderError, code_for_status, redact
+from .types import VideoStatusArtifact
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +186,65 @@ class VideoProvider(MediaProvider):
 
     def check_status(self, job_id: str):  # pragma: no cover - interface
         raise NotImplementedError
+
+    # ------------------------------------------------------------ request helpers
+    def _duration(self, request, low: int, high: int) -> int:
+        """The requested length, moved into the range the model accepts."""
+        return min(max(int(request.duration_seconds or low), low), high)
+
+    def _resolution(self, request, allowed: Sequence[str], default: str) -> str:
+        """``config["resolution"]`` in lower case, or ``default``. Always sent, because some
+        providers default to their most expensive one."""
+        value = str((request.config or {}).get("resolution") or default).lower()
+        return self._one_of("resolution", value, allowed)
+
+    def _aspect_ratio(self, request, allowed: Sequence[str]) -> str:
+        return self._one_of("aspect ratio", request.aspect_ratio or allowed[0], allowed)
+
+    def _one_of(self, name: str, value: str, allowed: Sequence[str]) -> str:
+        if value not in allowed:
+            raise ProviderError(
+                "bad_request", f"{self.label} doesn't support {name} {value}. Choose one of: {', '.join(allowed)}",
+                provider=self.provider_name,
+            )
+        return value
+
+    @staticmethod
+    def _prompt(request) -> str:
+        """The prompt, with the negative prompt in words for models that have no field for it."""
+        return f"{request.prompt}\n\nAvoid: {request.negative_prompt}" if request.negative_prompt else request.prompt
+
+    def _first_image(self, request) -> Optional[str]:
+        """The first reference image (http(s) or data: URI) of an image-to-video request."""
+        if request.normalized_mode != "img2video":
+            return None
+        image = request.images[0]
+        if isinstance(image, dict):
+            image = image.get("url") or image.get("image_url")
+        if not isinstance(image, str) or not image.startswith(("http://", "https://", "data:")):
+            raise ProviderError(
+                "bad_request", "Reference images must be http(s) or data: URIs", provider=self.provider_name
+            )
+        return image
+
+    # ------------------------------------------------------------ status helpers
+    def _poll(self, job_id: str, url: str, timeout: Optional[float] = None):
+        """``(body, None)``, or ``(None, artifact)`` when the status call failed: a passing
+        error keeps the job polling, any other (key, unknown job) ends it."""
+        try:
+            return self._json(self._check(self._send("GET", url, headers=self._headers(), timeout=timeout))), None
+        except ProviderError as exc:
+            logger.warning("%s status check failed for %s: %s", self.label, job_id, exc)
+            transient = exc.code in ("network", "timeout", "upstream", "rate_limited")
+            return None, VideoStatusArtifact(
+                provider_job_id=job_id, status="processing" if transient else "failed", error=str(exc)
+            )
+
+    @staticmethod
+    def _finished(job_id: str, url: Optional[str]) -> VideoStatusArtifact:
+        if not url:
+            return VideoStatusArtifact(provider_job_id=job_id, status="failed", error="The provider returned no video")
+        return VideoStatusArtifact(provider_job_id=job_id, status="completed", result_url=url)
 
     def _download_headers(self) -> dict:
         return {}

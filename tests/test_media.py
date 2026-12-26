@@ -9,16 +9,20 @@ from aibridge_exec.media import (
     AlibabaWanImageProvider,
     AlibabaWanProvider,
     GoogleImagenProvider,
+    GoogleOmniProvider,
     GoogleVeoProvider,
     ImageGenerationRequest,
     ImageMode,
     LumaVideoProvider,
+    MiniMaxVideoProvider,
     OpenAIImageProvider,
     OpenAISoraProvider,
     ProviderError,
     StabilityImageProvider,
     StabilityVideoProvider,
     VideoGenerationRequest,
+    XAIVideoProvider,
+    ZAIVideoProvider,
     get_image_provider,
     get_video_provider,
 )
@@ -73,7 +77,8 @@ def img_req(**kw):
 # ---------------------------------------------------------------- registry & validation
 def test_registry_lookups():
     assert get_image_provider("openai") is OpenAIImageProvider
-    assert get_video_provider("gemini") is GoogleVeoProvider
+    assert get_video_provider("gemini") is GoogleOmniProvider
+    assert get_video_provider("xai") is XAIVideoProvider
     with pytest.raises(ProviderError) as exc:
         get_video_provider("nope")
     assert exc.value.code == "unknown_provider"
@@ -444,6 +449,180 @@ def test_alibaba_video_start_and_status():
     assert resp.provider_job_id == "t9" and resp.model == "wan2.2-i2v-plus"
     assert provider.check_status("t9").result_url == "https://oss/v.mp4"
     assert provider.check_status("t9").error == "nsfw"
+
+
+# ---------------------------------------------------------------- current video models
+def start(provider_cls, router, model, **kw):
+    """Start a job; returns the provider, the request body sent and the response."""
+    provider = router.provider(provider_cls)
+    response = provider.start_generation(VideoGenerationRequest(model=model, prompt="waves", **kw))
+    posted = [r for r in router.requests if r.method == "POST"]
+    return provider, json.loads(posted[-1].content), response
+
+
+IMAGE = {"mode": "img2video", "images": [REF_URL]}
+XAI = "https://api.x.ai/v1/videos"
+MINIMAX = "https://api.minimax.io/v2"
+ZAI = "https://api.z.ai/api/paas/v4"
+DASHSCOPE = "https://dashscope-us.aliyuncs.com/api/v1"
+AGENTS = "https://agents.lumalabs.ai/v1/generations"
+OMNI = "https://generativelanguage.googleapis.com/v1beta"
+
+# provider, model, where it posts, its answer, the body for text, the changes for an image
+STARTS = {
+    "xai": (XAIVideoProvider, "grok-imagine-video-1.5", f"{XAI}/generations", {"request_id": "j"},
+            {"model": "grok-imagine-video-1.5", "prompt": "waves", "duration": 8, "resolution": "720p",
+             "aspect_ratio": "9:16"},
+            {"aspect_ratio": None, "image": {"url": REF_URL}}),
+    "minimax": (MiniMaxVideoProvider, "MiniMax-H3", f"{MINIMAX}/video_generation", {"task_id": "j"},
+                {"model": "MiniMax-H3", "content": [{"type": "text", "text": "waves"}], "resolution": "768P",
+                 "duration": 8, "ratio": "9:16"},
+                {"ratio": "adaptive", "content": [
+                    {"type": "text", "text": "waves"},
+                    {"type": "image_url", "image_url": {"url": REF_URL}, "role": "first_frame"}]}),
+    "zai": (ZAIVideoProvider, "cogvideox-3", f"{ZAI}/videos/generations", {"id": "j", "task_status": "PROCESSING"},
+            {"model": "cogvideox-3", "prompt": "waves", "duration": 10, "with_audio": True, "size": "1080x1920"},
+            {"size": None, "image_url": [REF_URL]}),
+    "wan3": (AlibabaWanProvider, "wan3.0-video", f"{DASHSCOPE}/services/aigc/video-generation/video-synthesis",
+             {"output": {"task_id": "j", "task_status": "PENDING"}},
+             {"model": "wan3.0-video", "input": {"prompt": "waves"},
+              "parameters": {"resolution": "720P", "ratio": "9:16", "duration": 8, "watermark": False}},
+             {"input": {"prompt": "waves", "media": [{"type": "first_frame", "url": REF_URL}]},
+              "parameters": {"resolution": "720P", "ratio": "adaptive", "duration": 8, "watermark": False}}),
+    "luma": (LumaVideoProvider, "ray-3.2", AGENTS, {"id": "j", "state": "queued"},
+             {"model": "ray-3.2", "type": "video", "prompt": "waves", "aspect_ratio": "9:16",
+              "video": {"resolution": "720p", "duration": "5s"}},
+             {"aspect_ratio": None,
+              "video": {"resolution": "720p", "duration": "5s", "start_frame": {"url": REF_URL}}}),
+    "omni": (GoogleOmniProvider, "gemini-omni-1.2-flash", f"{OMNI}/interactions", {"id": "j", "status": "in_progress"},
+             {"model": "gemini-omni-1.2-flash", "input": "waves", "background": True,
+              "response_format": {"type": "video", "delivery": "uri", "duration": "8s", "resolution": "720p",
+                                  "aspect_ratio": "9:16"}},
+             {"input": [{"type": "image", "data": PNG_B64, "mime_type": "image/png"}, {"type": "text", "text": "waves"}],
+              "generation_config": {"video_config": {"task": "image_to_video"}}}),
+}
+SENT = {"zai": (10, "1080p"), "luma": (5, "720p"), "minimax": (8, "768p")}
+
+
+@pytest.mark.parametrize("name", STARTS)
+def test_video_start_body_and_what_it_reports(name):
+    cls, model, url, answer, text_body, image_changes = STARTS[name]
+    router = Router([("POST", url, ok(answer)), ("GET", REF_URL, png_response())])
+    _, body, response = start(cls, router, model, duration_seconds=8, aspect_ratio="9:16")
+    assert body == text_body
+    assert response.provider_job_id.endswith("j") and response.status == "queued"
+    assert (response.duration_seconds, response.resolution) == SENT.get(name, (8, "720p"))
+    _, body, _ = start(cls, router, model, duration_seconds=8, aspect_ratio="9:16", **IMAGE)
+    assert body == {k: v for k, v in {**text_body, **image_changes}.items() if v is not None}
+    assert all(KEY not in str(r.url) for r in router.requests)
+
+
+@pytest.mark.parametrize("name", STARTS)
+def test_video_limits(name):
+    cls, model, url, answer, _, _ = STARTS[name]
+    router = Router([("POST", url, ok(answer))])
+    for kw in ({"config": {"resolution": "8k"}}, {"aspect_ratio": "7:1"}, {"mode": "img2video", "images": ["/tmp/a"]}):
+        with pytest.raises(ProviderError) as exc:
+            start(cls, router, model, **kw)
+        assert exc.value.code == "bad_request"
+    longest = {"wan3": 30, "zai": 10, "luma": 5}.get(name, 15)
+    assert start(cls, router, model, duration_seconds=99)[2].duration_seconds == longest
+    _, body, _ = start(cls, router, model, negative_prompt="people")
+    assert "Avoid: people" in json.dumps(body)
+
+
+# provider, job id, status URL, running answer, finished answer, failed answer with "nope" as reason
+POLLS = {
+    "xai": (XAIVideoProvider, "j", f"{XAI}/j", {"status": "pending"},
+            {"status": "done", "video": {"url": "https://cdn/v.mp4", "respect_moderation": True}},
+            {"status": "failed", "error": {"code": "invalid_argument", "message": "nope"}}),
+    "minimax": (MiniMaxVideoProvider, "j", f"{MINIMAX}/query/video_generation/j", {"task": {"status": "running"}},
+                {"task": {"status": "succeeded", "content": {"url": "https://cdn/v.mp4"}}},
+                {"task": {"status": "failed", "error": {"message": "nope"}}}),
+    "zai": (ZAIVideoProvider, "j", f"{ZAI}/async-result/j", {"task_status": "PROCESSING"},
+            {"task_status": "SUCCESS", "video_result": [{"url": "https://cdn/v.mp4"}]},
+            {"task_status": "FAIL", "error": {"message": "nope"}}),
+    "wan3": (AlibabaWanProvider, "j", f"{DASHSCOPE}/tasks/j", {"output": {"task_status": "RUNNING"}},
+             {"output": {"task_status": "SUCCEEDED", "video_url": "https://cdn/v.mp4"}},
+             {"output": {"task_status": "CANCELED", "message": "nope"}}),
+    "luma": (LumaVideoProvider, "agents:j", f"{AGENTS}/j", {"state": "processing"},
+             {"state": "completed", "output": [{"type": "video", "url": "https://cdn/v.mp4"}]},
+             {"state": "failed", "failure_reason": "nope"}),
+    "omni": (GoogleOmniProvider, "j", f"{OMNI}/interactions/j", {"status": "in_progress"},
+             {"status": "completed", "steps": [{"type": "model_output", "content": [
+                 {"type": "video", "uri": "https://cdn/v.mp4"}]}]},
+             {"status": "failed", "error": {"message": "nope"}}),
+}
+
+
+@pytest.mark.parametrize("name", POLLS)
+def test_video_status(name):
+    cls, job, url, running, finished, failed = POLLS[name]
+    router = Router([("GET", url, [ok(running), ok(finished), ok(failed), httpx.Response(503, json={}),
+                                   httpx.Response(404, json={"error": {"message": "unknown job"}})]),
+                     ("GET", "https://cdn/v.mp4", httpx.Response(200, content=b"MP4"))])
+    provider = router.provider(cls)
+    assert provider.check_status(job).status == "processing"
+    done = provider.check_status(job)
+    assert (done.status, done.result_url) == ("completed", "https://cdn/v.mp4")
+    failure = provider.check_status(job)
+    assert (failure.status, failure.error) == ("failed", "nope")
+    assert provider.check_status(job).status == "processing"  # a passing error
+    assert provider.check_status(job).status == "failed"
+    assert provider.download_video(done.result_url) == b"MP4"
+    assert not any(KEY in value for value in router.requests[-1].headers.values())  # the key doesn't go to the file's host
+
+
+def test_xai_moderated_video_fails():
+    router = Router([("GET", f"{XAI}/j", ok({"status": "done", "video": {"url": "", "respect_moderation": False}}))])
+    assert "moderation" in router.provider(XAIVideoProvider).check_status("j").error
+
+
+def test_xai_first_generation_has_no_1080p():
+    router = Router([("POST", f"{XAI}/generations", ok({"request_id": "j"}))])
+    with pytest.raises(ProviderError):
+        start(XAIVideoProvider, router, "grok-imagine-video", config={"resolution": "1080p"})
+    assert start(XAIVideoProvider, router, "grok-imagine-video-1.5-lite",
+                 config={"resolution": "1080p"})[2].resolution == "1080p"
+
+
+def test_zai_long_prompt_is_cut():
+    router = Router([("POST", ZAI, ok({"id": "j"}))])
+    router.provider(ZAIVideoProvider).start_generation(VideoGenerationRequest(model="cogvideox-3", prompt="x" * 600))
+    assert len(json.loads(router.requests[0].content)["prompt"]) == 512
+
+
+def test_luma_agents_inline_start_frame():
+    router = Router([("POST", AGENTS, ok({"id": "j"}))])
+    _, body, _ = start(LumaVideoProvider, router, "ray-3.2", mode="img2video",
+                       images=[f"data:image/png;base64,{PNG_B64}"])
+    assert body["video"]["start_frame"] == {"data": PNG_B64, "media_type": "image/png"}
+
+
+def test_omni_inline_video_is_downloaded_from_the_interaction():
+    url = f"{OMNI}/interactions/j"
+    body = {"status": "completed", "steps": [{"type": "model_output", "content": [
+        {"type": "video", "data": base64.b64encode(b"MP4").decode()}]}]}
+    router = Router([("GET", url, ok(body))])
+    provider = router.provider(GoogleOmniProvider)
+    done = provider.check_status("j")
+    assert (done.status, done.result_url) == ("completed", url)
+    assert provider.download_video(done.result_url) == b"MP4"
+    assert all(r.headers["x-goog-api-key"] == KEY for r in router.requests)
+
+
+def test_omni_waits_for_a_linked_file_and_reports_no_video():
+    link = {"status": "completed", "steps": [{"type": "model_output", "content": [
+        {"type": "video", "uri": f"{OMNI}/files/f1:download?alt=media"}]}]}
+    router = Router([
+        ("GET", f"{OMNI}/interactions/j", [ok(link), ok(link), ok(link), ok({"status": "completed", "steps": []})]),
+        ("GET", f"{OMNI}/files/f1", [ok({"state": "PROCESSING"}), ok({"state": "ACTIVE"}), ok({"state": "FAILED"})]),
+    ])
+    provider = router.provider(GoogleOmniProvider)
+    assert provider.check_status("j").status == "processing"
+    assert provider.check_status("j").result_url == f"{OMNI}/files/f1:download?alt=media"
+    assert provider.check_status("j").status == "failed"
+    assert "no video" in provider.check_status("j").error
 
 
 # ---------------------------------------------------------------- references

@@ -10,7 +10,7 @@ Video is asynchronous: ``start_generation`` returns a job id, ``check_status`` p
 ``download_video`` fetches the finished file from ``result_url``.
 
     provider = get_video_provider("gemini")(api_key=KEY)
-    job = provider.start_generation(VideoGenerationRequest(model="veo-3.1-generate-preview", prompt="..."))
+    job = provider.start_generation(VideoGenerationRequest(model="gemini-omni-1.2-flash", prompt="..."))
     status = provider.check_status(job.provider_job_id)   # repeat until completed / failed
     mp4 = provider.download_video(status.result_url)
 
@@ -39,10 +39,14 @@ from .types import (
     VideoStatusArtifact,
 )
 from .video.alibaba import AlibabaWanProvider
+from .video.google_omni import GoogleOmniProvider
 from .video.google_veo import GoogleVeoProvider
 from .video.luma import LumaVideoProvider
+from .video.minimax import MiniMaxVideoProvider
 from .video.openai_sora import OpenAISoraProvider
 from .video.stability import StabilityVideoProvider
+from .video.xai import XAIVideoProvider
+from .video.zai import ZAIVideoProvider
 
 IMAGE_PROVIDERS: Dict[str, Type[MediaProvider]] = {
     "openai": OpenAIImageProvider,
@@ -52,11 +56,12 @@ IMAGE_PROVIDERS: Dict[str, Type[MediaProvider]] = {
 }
 
 VIDEO_PROVIDERS: Dict[str, Type[VideoProvider]] = {
-    "openai": OpenAISoraProvider,
-    "gemini": GoogleVeoProvider,
-    "luma": LumaVideoProvider,
-    "stability": StabilityVideoProvider,
+    "gemini": GoogleOmniProvider,
+    "xai": XAIVideoProvider,
     "alibaba": AlibabaWanProvider,
+    "minimax": MiniMaxVideoProvider,
+    "zai": ZAIVideoProvider,
+    "luma": LumaVideoProvider,
 }
 
 
@@ -78,6 +83,7 @@ __all__ = [
     "AlibabaWanImageProvider",
     "AlibabaWanProvider",
     "GoogleImagenProvider",
+    "GoogleOmniProvider",
     "GoogleVeoProvider",
     "IMAGE_PROVIDERS",
     "ImageArtifact",
@@ -86,6 +92,7 @@ __all__ = [
     "ImageMode",
     "LumaVideoProvider",
     "MediaProvider",
+    "MiniMaxVideoProvider",
     "OpenAIImageProvider",
     "OpenAISoraProvider",
     "PromptImageResult",
@@ -98,6 +105,8 @@ __all__ = [
     "VideoMode",
     "VideoProvider",
     "VideoStatusArtifact",
+    "XAIVideoProvider",
+    "ZAIVideoProvider",
     "get_image_provider",
     "get_video_provider",
 ]
